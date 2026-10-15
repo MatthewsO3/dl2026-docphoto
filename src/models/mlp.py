@@ -18,6 +18,7 @@ decide how much dropout it needs.
 """
 from __future__ import annotations
 
+import numpy as np
 import torch
 import torch.nn as nn
 
@@ -25,7 +26,28 @@ import torch.nn as nn
 class MLP(nn.Module):
     def __init__(self, in_dim: int, hidden: list[int], dropout: float = 0.3, prior: float = 0.5):
         super().__init__()
-        raise NotImplementedError("TASK 2: build the layers")
+        layers: list[nn.Module] = []
+        prev = in_dim
+        for width in hidden:
+            layers.append(nn.Linear(prev, width))
+            layers.append(nn.ReLU())
+            layers.append(nn.Dropout(dropout))
+            prev = width
+        self.body = nn.Sequential(*layers)
+        self.head = nn.Linear(prev, 1)
+
+        # `prior` is the mean target of the training rows. A fresh network with
+        # small random weights outputs roughly sigmoid(bias); initialise the
+        # head bias to the logit of the prior so the first epoch starts from
+        # the best constant prediction instead of 0.5, which both speeds
+        # convergence and stabilises the early RMSE.
+        prior = min(max(prior, 1e-6), 1 - 1e-6)
+        logit = float(np.log(prior / (1.0 - prior)))
+        with torch.no_grad():
+            self.head.bias.fill_(logit)
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
-        raise NotImplementedError("TASK 2: one number in [0, 1] per row, shape (batch,)")
+        x = self.body(x)
+        x = self.head(x)                 # (batch, 1)
+        x = torch.sigmoid(x)             # map to [0, 1]
+        return x.squeeze(-1)             # (batch,)

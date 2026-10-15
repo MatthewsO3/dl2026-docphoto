@@ -49,4 +49,27 @@ def build_splits(df: pd.DataFrame, group_column: str = "group_strict", val_fract
     looks like. Together they cover every row exactly once, and no value of
     `group_column` is on both sides.
     """
-    raise NotImplementedError("TASK 1: the grouped split")
+    groups = df[group_column].to_numpy()
+    n = len(df)
+
+    # 1. distinct units in ascending order, so the split does not depend on
+    #    the row order of df; 2. shuffle them deterministically with the seed.
+    units = np.sort(pd.unique(groups))
+    np.random.default_rng(seed).shuffle(units)
+
+    # 3. move whole units to the validation side until it holds at least
+    #    val_fraction of the rows.
+    target = val_fraction * n
+    val_units: set = set()
+    val_count = 0
+    for unit in units:
+        if val_count >= target:
+            break
+        val_units.add(unit)
+        val_count += int((groups == unit).sum())
+
+    val_mask = np.isin(groups, list(val_units))
+    all_idx = np.arange(n)
+    val_idx = all_idx[val_mask]
+    train_idx = all_idx[~val_mask]
+    return train_idx, val_idx
