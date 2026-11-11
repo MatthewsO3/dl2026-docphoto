@@ -1,16 +1,16 @@
 """Turn a trained checkpoint into a Kaggle submission file.
 
-    python -m src.predict --config configs/cnn.yaml \
-                          --checkpoint models/cnn_best.pt \
-                          --out submissions/cnn_best.csv
+    python -m src.predict --config configs/lab4_small_cnn.yaml \
+                          --checkpoint models/lab4_small_cnn.pt \
+                          --out submissions/lab4_small_cnn.csv
 
-This file is a skeleton. The parts that define the *submission contract* are
-written out, because getting them wrong wastes a submission. The parts that are
-your model are marked TODO; for the lab 3 MLP they are: rebuild the model from
-the checkpoint (it stores the config, the input size and the standardiser),
-turn one image into pixels with `pixels_of_image`, standardise them with the
-stored mean and scale, and run the model. This is homework, since the competition is not open
-yet, and it is the first thing to test when it opens.
+The competition is not open yet, so there is no `sample_submission.csv` and no
+`data/raw/test/` to run against. The way to exercise this file today is the
+--dry-run: it builds the id list and the image paths from the held-out
+*validation* unit instead, runs the exact same load -> preprocess -> predict ->
+contract-check pipeline the real submission will, and writes a CSV in the same
+shape. When the competition opens, drop --dry-run and point --sample / --test-dir
+at the real files; nothing else changes.
 
 THE CONTRACT
 ------------
@@ -44,32 +44,87 @@ from __future__ import annotations
 import argparse
 from pathlib import Path
 
+import numpy as np
 import pandas as pd
+import torch
 import yaml
+
+from src import config, losses
+from src.data.dataset import RAW, load_table
+from src.data.inputs import preprocess_one
+from src.data.splits import build_splits
+from src.models.build import build_model
 
 
 def load_model(checkpoint: Path, cfg: dict):
-    """Rebuild the architecture from the config and load the saved weights.
+    """Rebuild the architecture from the checkpoint and load the saved weights.
 
-    Put the model in eval mode and disable gradients. Return something callable
-    that maps one preprocessed image to one float.
+    The checkpoint written by `src.train_cnn` stores everything needed to
+    reproduce prediction exactly: the resolved config, the input shape, the
+    loss state (so the same logit-to-usability map is used) and the input
+    scaler. We rebuild the loss with `losses.from_state`, the model with
+    `build_model`, load the weights, and return a small object that carries
+    the model, the loss and the checkpoint so `preprocess`/`predict_one` share
+    one source of truth for the transform.
     """
-    raise NotImplementedError("TODO: build the model and load the checkpoint")
+    ckpt = torch.load(checkpoint, map_location="cpu", weights_only=False)
+    ck_cfg = ckpt.get("config", cfg)
+    loss = losses.from_state(ckpt["loss_state"])
+    model = build_model(ck_cfg, tuple(ckpt["in_shape"]), loss)
+    model.load_state_dict(ckpt["state_dict"])
+    model.eval()
+    for p in model.parameters():
+        p.requires_grad_(False)
+
+    class _Predictor:
+        def __init__(self):
+            self.model = model
+            self.loss = loss
+            self.cfg = ck_cfg
+            self.checkpoint = ckpt
+
+        @torch.no_grad()
+        def __call__(self, x: torch.Tensor) -> np.ndarray:
+            # x is a (1, C, H, W) batch for one image; loss.predict maps the
+            # raw logit to a usability value in [0, 1].
+            return self.loss.predict(self.model(x).float()).cpu().numpy()
+
+    return _Predictor()
 
 
-def preprocess(image_path: Path, cfg: dict):
-    """Read one image and turn it into model input.
+def preprocess(image_path: Path, cfg: dict, model=None) -> torch.Tensor:
+    """Read one image and turn it into model input, exactly as training did.
 
-    This must match training exactly. A resize or a normalisation that differs
-    between training and prediction is the single most common reason a good
-    validation score turns into a bad leaderboard score.
+    Delegates to `inputs.preprocess_one`, which rebuilds the cache bytes for
+    the image, applies the same resize and padding as the training table, and
+    standardises with the checkpoint's scaler. Taking the config and scaler
+    from the loaded checkpoint means a change there cannot drift from this code.
     """
-    raise NotImplementedError("TODO: load and preprocess a single image")
+    ck_cfg = model.cfg if model is not None else cfg
+    ckpt = model.checkpoint if model is not None else {"scaler": None}
+    return preprocess_one(image_path, ck_cfg, ckpt)
 
 
 def predict_one(model, image_path: Path, cfg: dict) -> float:
     """One image in, one number out."""
-    raise NotImplementedError("TODO: run the model, return a float in [0, 1]")
+    x = preprocess(image_path, cfg, model=model)
+    out = model(x)
+    return float(np.ravel(out)[0])
+
+
+def validation_sample(cfg: dict) -> tuple[pd.DataFrame, Path]:
+    """A stand-in for sample_submission.csv built from the held-out validation unit.
+
+    Returns a two-column frame (image_id, usability=0.0) in a fixed order and
+    the directory the images live in, so the dry run drives the same code path
+    as a real submission.
+    """
+    df = load_table()
+    sp = cfg["split"]
+    _, val_idx = build_splits(df, sp["group_column"], sp["val_fraction"], sp["seed"])
+    ids = df["image_id"].to_numpy()[val_idx]
+    sample = pd.DataFrame({"image_id": ids, "usability": 0.0})
+    return sample, RAW / "train"
 
 
 def main() -> None:
@@ -82,6 +137,8 @@ def main() -> None:
     ap.add_argument("--sample", default="data/raw/sample_submission.csv",
                     help="the competition's sample submission; defines ids and row order")
     ap.add_argument("--out", required=True, help="where to write the submission CSV")
+    ap.add_argument("--dry-run", action="store_true",
+                    help="run on the held-out validation unit instead of the (not yet open) test set")
     a = ap.parse_args()
 
     with open(a.config) as f:
@@ -89,19 +146,24 @@ def main() -> None:
 
     # The sample submission is the source of truth for which ids exist and in
     # what order. Build the output from it rather than from a directory listing,
-    # and the two can never disagree.
-    sample = pd.read_csv(a.sample)
-    if list(sample.columns) != ["image_id", "usability"]:
-        raise SystemExit(f"unexpected sample columns: {list(sample.columns)}")
+    # and the two can never disagree. In a dry run the validation unit plays
+    # that role.
+    if a.dry_run:
+        sample, test_dir = validation_sample(cfg)
+        print(f"dry run on {len(sample)} held-out validation images from {test_dir}")
+    else:
+        sample = pd.read_csv(a.sample)
+        if list(sample.columns) != ["image_id", "usability"]:
+            raise SystemExit(f"unexpected sample columns: {list(sample.columns)}")
+        test_dir = Path(a.test_dir)
 
     model = load_model(Path(a.checkpoint), cfg)
-    test_dir = Path(a.test_dir)
 
     predictions = []
     for image_id in sample["image_id"]:
         image_path = test_dir / f"{image_id}.jpg"
         if not image_path.exists():
-            raise SystemExit(f"missing test image: {image_path}")
+            raise SystemExit(f"missing image: {image_path}")
         predictions.append(predict_one(model, image_path, cfg))
 
     out = pd.DataFrame({"image_id": sample["image_id"], "usability": predictions})
@@ -118,6 +180,16 @@ def main() -> None:
     out.to_csv(a.out, index=False)
     print(f"wrote {len(out)} rows to {a.out}")
     print(out["usability"].describe())
+
+    if a.dry_run:
+        # A dry run can also report the validation RMSE, since we know the
+        # labels of these images. The real submission cannot: the test labels
+        # are what the competition scores.
+        df = load_table().set_index("image_id")
+        truth = df.loc[out["image_id"], config.TARGET].to_numpy()
+        ok = df.loc[out["image_id"], "eval_ok"].to_numpy() == 1
+        rmse = float(np.sqrt(np.mean((truth[ok] - out["usability"].to_numpy()[ok]) ** 2)))
+        print(f"\ndry-run validation RMSE on {int(ok.sum())} scoreable rows: {rmse:.4f}")
     print("\nRemember: the checkpoint that produced this file is part of your "
           "submission. Keep it, and record which run it came from.")
 
