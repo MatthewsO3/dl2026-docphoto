@@ -1,0 +1,36 @@
+# Lab 3 homework 1: the lab3_mlp run with honest early stopping.
+# An inner validation set is carved out of the training groups (grouped, so no
+# page or layout leaks), the best epoch is chosen on it, and the untouched
+# outer validation set is reported.
+name: lab3_mlp_es
+seed: 42
+
+data:
+  labels: data/raw/train.csv
+  images: data/raw/train
+  pixel_size: 64
+
+split:
+  strategy: by_group
+  group_column: group_strict
+  val_fraction: 0.2
+  seed: 3
+
+model:
+  type: mlp
+  hidden: [256, 64]
+  dropout: 0.3
+
+train:
+  epochs: 60
+  batch_size: 64
+  lr: 0.0003
+  weight_decay: 0.0001
+  log_every: 10
+  early_stopping: true          # homework 1
+  inner_val_fraction: 0.25      # share of the training groups held out as inner-val
+  inner_split_seed: 7           # separate from the outer split seed (3) and the model seed (42)
+
+wandb:
+  project: dl2026-docphoto
+  tags: [lab3, homework, early-stopping]
