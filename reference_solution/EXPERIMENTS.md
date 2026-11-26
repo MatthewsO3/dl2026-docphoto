@@ -19,7 +19,7 @@ table, marked "no", and the next step builds on the last one that did.
 |---|---|---|---|---|---|---|---|---|---|
 | 0 | the reference, your own run (about 0.194) | | `configs/reference.yaml` | 0.169 | 0.184 | 0.230 | 0.178 | 0.194 | yes |
 | 1 | lr 1e-3 (config) | smaller steps, the curves were noisy | `configs/lr1e-3.yaml` | 0.182 | 0.192 | 0.234 | 0.181 | 0.200 | no |
-| 2 | | | | | | | | | |
+| 2 | ResNet-18| `configs/resnet18.yaml` | 0.166 | 0.164 | 0.209 | 0.157 | 0.177 | yes |
 | 3 | | | | | | | | | |
 | 4 | | | | | | | | | |
 
